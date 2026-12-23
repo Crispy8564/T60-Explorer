@@ -159,7 +159,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
             val characteristic = descriptor.characteristic
-            report.append("SUBSCRIBE ${characteristic.uuid}: ${if (statusCode == BluetoothGatt.GATT_SUCCESS) "enabled" else "failed status=$statusCode"}\\n")
+            report.append("SUBSCRIBE ${characteristic.uuid}: ${if (statusCode == BluetoothGatt.GATT_SUCCESS) "enabled" else "failed status=$statusCode"}\n")
             notificationsRemaining--
             runOnUiThread {
                 status.text = "Enabling watch data listeners… ${notificationsRemaining.coerceAtLeast(0)} left."
@@ -214,7 +214,7 @@ class MainActivity : Activity() {
             }
         }
         notificationsRemaining = notificationQueue.size
-        report.append("\\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining proprietary notify/indicate characteristic(s).\\n")
+        report.append("\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining proprietary notify/indicate characteristic(s).\n")
         if (notificationsRemaining == 0) {
             status.text = "No proprietary notification characteristics found."
             return
@@ -226,20 +226,20 @@ class MainActivity : Activity() {
     private fun subscribeNext(g: BluetoothGatt) {
         if (notificationQueue.isEmpty()) {
             status.text = "Listening for watch data. Use GloryFit or the watch, then export the report."
-            report.append("Notification setup finished. Listening passively; no application commands or firmware commands were sent.\\n")
+            report.append("Notification setup finished. Listening passively; no application commands or firmware commands were sent.\n")
             return
         }
         val ch = notificationQueue.removeFirst()
         val descriptor = ch.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
         if (descriptor == null) {
-            report.append("SUBSCRIBE SKIPPED ${ch.uuid}: CCCD descriptor missing\\n")
+            report.append("SUBSCRIBE SKIPPED ${ch.uuid}: CCCD descriptor missing\n")
             notificationsRemaining--
             handler.postDelayed({ subscribeNext(g) }, 100)
             return
         }
         val enabled = try { g.setCharacteristicNotification(ch, true) } catch (_: Exception) { false }
         if (!enabled) {
-            report.append("SUBSCRIBE FAILED ${ch.uuid}: local notification enable failed\\n")
+            report.append("SUBSCRIBE FAILED ${ch.uuid}: local notification enable failed\n")
             notificationsRemaining--
             handler.postDelayed({ subscribeNext(g) }, 100)
             return
@@ -254,12 +254,12 @@ class MainActivity : Activity() {
         runCatching {
             descriptor.value = value
             if (!g.writeDescriptor(descriptor)) {
-                report.append("SUBSCRIBE FAILED ${ch.uuid}: descriptor write did not start\\n")
+                report.append("SUBSCRIBE FAILED ${ch.uuid}: descriptor write did not start\n")
                 notificationsRemaining--
                 handler.postDelayed({ subscribeNext(g) }, 100)
             }
         }.onFailure {
-            report.append("SUBSCRIBE FAILED ${ch.uuid}: ${it.message}\\n")
+            report.append("SUBSCRIBE FAILED ${ch.uuid}: ${it.message}\n")
             notificationsRemaining--
             handler.postDelayed({ subscribeNext(g) }, 100)
         }
@@ -268,7 +268,7 @@ class MainActivity : Activity() {
     private fun handleNotification(ch: BluetoothGattCharacteristic, value: ByteArray) {
         val hex = value.joinToString(" ") { "%02X".format(it) }
         val ascii = value.map { b -> val n = b.toInt() and 0xFF; if (n in 32..126) n.toChar() else '.' }.joinToString("")
-        report.append("NOTIFICATION ${ch.uuid} length=${value.size}\\n  HEX: ${hex.ifEmpty { "(empty)" }}\\n  ASCII: $ascii\\n")
+        report.append("NOTIFICATION ${ch.uuid} length=${value.size}\n  HEX: ${hex.ifEmpty { "(empty)" }}\n  ASCII: $ascii\n")
         runOnUiThread {
             status.text = "Captured watch data from ${ch.uuid.toString().take(8)}… Export the report."
         }
