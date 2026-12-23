@@ -22,7 +22,9 @@ class MainActivity : Activity() {
     private val report = StringBuilder("T60 Explorer v0.2 diagnostic report\n")
     private val handler = Handler(Looper.getMainLooper())
     private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
+    private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var readsRemaining = 0
+    private var notificationsRemaining = 0
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
@@ -57,6 +59,7 @@ class MainActivity : Activity() {
         addButton("SCAN FOR WATCHES") { startScan() }
         addButton("STOP SCAN") { stopScan() }
         addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
+        addButton("LISTEN FOR WATCH DATA") { listenForWatchData() }
         addButton("EXPORT DIAGNOSTIC REPORT") { exportReport() }
         val scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -144,6 +147,26 @@ class MainActivity : Activity() {
             handleRead(g, characteristic, value, statusCode)
         }
 
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handleNotification(characteristic, value)
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            handleNotification(characteristic, characteristic.value ?: byteArrayOf())
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
+            val characteristic = descriptor.characteristic
+            report.append("SUBSCRIBE ${characteristic.uuid}: ${if (statusCode == BluetoothGatt.GATT_SUCCESS) "enabled" else "failed status=$statusCode"}\\n")
+            notificationsRemaining--
+            runOnUiThread {
+                status.text = "Enabling watch data listeners… ${notificationsRemaining.coerceAtLeast(0)} left."
+            }
+            handler.postDelayed({ subscribeNext(g) }, 150)
+        }
+
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
             handleRead(g, characteristic, characteristic.value ?: byteArrayOf(), statusCode)
@@ -173,6 +196,82 @@ class MainActivity : Activity() {
         }
         report.append(sb)
         status.text = "Connected. Found ${g.services.size} services. Tap READ SAFE DEVICE INFO to inspect readable values."
+    }
+
+    private fun listenForWatchData() {
+        val g = gatt
+        if (g == null || g.services.isEmpty()) { status.text = "Connect to the T60 first."; return }
+        notificationQueue.clear()
+        g.services.filter { it.uuid.toString().lowercase() !in setOf(
+            "00001800-0000-1000-8000-00805f9b34fb",
+            "00001801-0000-1000-8000-00805f9b34fb",
+            "0000180f-0000-1000-8000-00805f9b34fb"
+        ) }.forEach { service ->
+            service.characteristics.forEach { ch ->
+                val supportsNotify = ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
+                val supportsIndicate = ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                if (supportsNotify || supportsIndicate) notificationQueue.add(ch)
+            }
+        }
+        notificationsRemaining = notificationQueue.size
+        report.append("\\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining proprietary notify/indicate characteristic(s).\\n")
+        if (notificationsRemaining == 0) {
+            status.text = "No proprietary notification characteristics found."
+            return
+        }
+        status.text = "Enabling $notificationsRemaining watch data listeners…"
+        subscribeNext(g)
+    }
+
+    private fun subscribeNext(g: BluetoothGatt) {
+        if (notificationQueue.isEmpty()) {
+            status.text = "Listening for watch data. Use GloryFit or the watch, then export the report."
+            report.append("Notification setup finished. Listening passively; no application commands or firmware commands were sent.\\n")
+            return
+        }
+        val ch = notificationQueue.removeFirst()
+        val descriptor = ch.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+        if (descriptor == null) {
+            report.append("SUBSCRIBE SKIPPED ${ch.uuid}: CCCD descriptor missing\\n")
+            notificationsRemaining--
+            handler.postDelayed({ subscribeNext(g) }, 100)
+            return
+        }
+        val enabled = try { g.setCharacteristicNotification(ch, true) } catch (_: Exception) { false }
+        if (!enabled) {
+            report.append("SUBSCRIBE FAILED ${ch.uuid}: local notification enable failed\\n")
+            notificationsRemaining--
+            handler.postDelayed({ subscribeNext(g) }, 100)
+            return
+        }
+        val value = if (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 &&
+            ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0) {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        }
+        @Suppress("DEPRECATION")
+        runCatching {
+            descriptor.value = value
+            if (!g.writeDescriptor(descriptor)) {
+                report.append("SUBSCRIBE FAILED ${ch.uuid}: descriptor write did not start\\n")
+                notificationsRemaining--
+                handler.postDelayed({ subscribeNext(g) }, 100)
+            }
+        }.onFailure {
+            report.append("SUBSCRIBE FAILED ${ch.uuid}: ${it.message}\\n")
+            notificationsRemaining--
+            handler.postDelayed({ subscribeNext(g) }, 100)
+        }
+    }
+
+    private fun handleNotification(ch: BluetoothGattCharacteristic, value: ByteArray) {
+        val hex = value.joinToString(" ") { "%02X".format(it) }
+        val ascii = value.map { b -> val n = b.toInt() and 0xFF; if (n in 32..126) n.toChar() else '.' }.joinToString("")
+        report.append("NOTIFICATION ${ch.uuid} length=${value.size}\\n  HEX: ${hex.ifEmpty { "(empty)" }}\\n  ASCII: $ascii\\n")
+        runOnUiThread {
+            status.text = "Captured watch data from ${ch.uuid.toString().take(8)}… Export the report."
+        }
     }
 
     private fun readDeviceInfo() {
