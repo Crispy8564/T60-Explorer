@@ -202,10 +202,9 @@ class MainActivity : Activity() {
         val g = gatt
         if (g == null || g.services.isEmpty()) { status.text = "Connect to the T60 first."; return }
         notificationQueue.clear()
-        g.services.filter { it.uuid.toString().lowercase() !in setOf(
-            "00001800-0000-1000-8000-00805f9b34fb",
-            "00001801-0000-1000-8000-00805f9b34fb",
-            "0000180f-0000-1000-8000-00805f9b34fb"
+        g.services.filter { it.uuid.toString().lowercase() in setOf(
+            "000055ff-0000-1000-8000-00805f9b34fb",
+            "000056ff-0000-1000-8000-00805f9b34fb"
         ) }.forEach { service ->
             service.characteristics.forEach { ch ->
                 val supportsNotify = ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
@@ -214,7 +213,7 @@ class MainActivity : Activity() {
             }
         }
         notificationsRemaining = notificationQueue.size
-        report.append("\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining proprietary notify/indicate characteristic(s).\n")
+        report.append("\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining notify/indicate characteristic(s) on the 55FF/56FF data channels.\n")
         if (notificationsRemaining == 0) {
             status.text = "No proprietary notification characteristics found."
             return
