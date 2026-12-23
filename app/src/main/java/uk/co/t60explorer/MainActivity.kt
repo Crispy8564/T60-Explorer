@@ -20,12 +20,14 @@ class MainActivity : Activity() {
     private var scanner: BluetoothLeScanner? = null
     private var gatt: BluetoothGatt? = null
     private val found = linkedMapOf<String, BluetoothDevice>()
-    private val report = StringBuilder("T60 Explorer v0.2 diagnostic report\n")
+    private val report = StringBuilder("T60 Explorer v0.3 diagnostic report\n")
     private val handler = Handler(Looper.getMainLooper())
     private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var readsRemaining = 0
     private var notificationsRemaining = 0
+    private val notificationCounts = linkedMapOf<String, Int>()
+    private var listenerStartedAt = 0L
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
@@ -60,7 +62,7 @@ class MainActivity : Activity() {
         addButton("SCAN FOR WATCHES") { startScan() }
         addButton("STOP SCAN") { stopScan() }
         addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
-        addButton("LISTEN FOR WATCH DATA") { listenForWatchData() }
+        addButton("LISTEN TO ALL WATCH SENSORS") { listenForWatchData() }
         addButton("EXPORT DIAGNOSTIC REPORT") { exportReport() }
         val scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -203,30 +205,35 @@ class MainActivity : Activity() {
         val g = gatt
         if (g == null || g.services.isEmpty()) { status.text = "Connect to the T60 first."; return }
         notificationQueue.clear()
-        g.services.filter { it.uuid.toString().lowercase() in setOf(
-            "000055ff-0000-1000-8000-00805f9b34fb",
-            "000056ff-0000-1000-8000-00805f9b34fb"
-        ) }.forEach { service ->
+        notificationCounts.clear()
+        listenerStartedAt = System.currentTimeMillis()
+
+        // Passively subscribe to every sensor/data characteristic advertising
+        // NOTIFY or INDICATE, including proprietary channels and battery data.
+        g.services.forEach { service ->
             service.characteristics.forEach { ch ->
                 val supportsNotify = ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
                 val supportsIndicate = ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
-                if (supportsNotify || supportsIndicate) notificationQueue.add(ch)
+                if ((supportsNotify || supportsIndicate) && ch.uuid.toString().lowercase() != "00002a05-0000-1000-8000-00805f9b34fb") {
+                    notificationQueue.add(ch)
+                    notificationCounts[ch.uuid.toString()] = 0
+                }
             }
         }
         notificationsRemaining = notificationQueue.size
-        report.append("\nPASSIVE WATCH DATA LISTENING: found $notificationsRemaining notify/indicate characteristic(s) on the 55FF/56FF data channels.\n")
+        report.append("\\nFULL PASSIVE SENSOR LISTENING: found $notificationsRemaining notify/indicate characteristics across all services.\\n")
+        report.append("Listener start epoch ms: $listenerStartedAt\\n")
         if (notificationsRemaining == 0) {
-            status.text = "No proprietary notification characteristics found."
+            status.text = "No notification characteristics found."
             return
         }
-        status.text = "Enabling $notificationsRemaining watch data listeners…"
+        status.text = "Preparing $notificationsRemaining sensor listeners…"
         subscribeNext(g)
     }
-
     private fun subscribeNext(g: BluetoothGatt) {
         if (notificationQueue.isEmpty()) {
-            status.text = "Listening for watch data. Use GloryFit or the watch, then export the report."
-            report.append("Notification setup finished. Listening passively; no application commands or firmware commands were sent.\n")
+            status.text = "Listening to all watch sensors. Keep the heart-rate screen open, then export the report."
+            report.append("Notification setup finished. Listening passively to all notify/indicate channels; no application commands or firmware commands were sent.\n")
             return
         }
         val ch = notificationQueue.removeFirst()
@@ -268,12 +275,26 @@ class MainActivity : Activity() {
     private fun handleNotification(ch: BluetoothGattCharacteristic, value: ByteArray) {
         val hex = value.joinToString(" ") { "%02X".format(it) }
         val ascii = value.map { b -> val n = b.toInt() and 0xFF; if (n in 32..126) n.toChar() else '.' }.joinToString("")
-        report.append("NOTIFICATION ${ch.uuid} length=${value.size}\n  HEX: ${hex.ifEmpty { "(empty)" }}\n  ASCII: $ascii\n")
+        val key = ch.uuid.toString()
+        val count = (notificationCounts[key] ?: 0) + 1
+        notificationCounts[key] = count
+        val elapsed = (System.currentTimeMillis() - listenerStartedAt).coerceAtLeast(0)
+        report.append("NOTIFICATION +${elapsed}ms channel=${key} count=${count} length=${value.size}\\n  HEX: ${hex.ifEmpty { "(empty)" }}\\n  ASCII: $ascii\\n")
+
+        // Decode standard Heart Rate Measurement packets if the watch exposes 0x2A37.
+        if (key.lowercase() == "00002a37-0000-1000-8000-00805f9b34fb" && value.size >= 2) {
+            val is16Bit = (value[0].toInt() and 0x01) != 0
+            val bpm = if (is16Bit && value.size >= 3) {
+                (value[1].toInt() and 0xFF) or ((value[2].toInt() and 0xFF) shl 8)
+            } else value[1].toInt() and 0xFF
+            report.append("STANDARD_HEART_RATE bpm=${bpm}\\n")
+        }
         runOnUiThread {
-            status.text = "Captured watch data from ${ch.uuid.toString().take(8)}… Export the report."
+            val active = notificationCounts.count { it.value > 0 }
+            val total = notificationCounts.values.sum()
+            status.text = "Captured $total update(s) across $active sensor channel(s). Keep using the watch; export when ready."
         }
     }
-
     private fun readDeviceInfo() {
         val g = gatt
         if (g == null || g.services.isEmpty()) { status.text = "Connect to the T60 first."; return }
