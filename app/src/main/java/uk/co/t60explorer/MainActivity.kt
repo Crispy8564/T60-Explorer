@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.*
 import android.view.ViewGroup
 import android.widget.*
+import java.util.ArrayDeque
 
 class MainActivity : Activity() {
     private lateinit var root: LinearLayout
@@ -18,20 +19,27 @@ class MainActivity : Activity() {
     private var scanner: BluetoothLeScanner? = null
     private var gatt: BluetoothGatt? = null
     private val found = linkedMapOf<String, BluetoothDevice>()
-    private val report = StringBuilder("T60 Explorer report\n")
+    private val report = StringBuilder("T60 Explorer v0.2 diagnostic report\n")
     private val handler = Handler(Looper.getMainLooper())
+    private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
+    private var readsRemaining = 0
+
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
             val d = result.device
             val address = try { d.address } catch (_: SecurityException) { "unknown" }
             found[address] = d
+            val advertisedName = result.scanRecord?.deviceName
+            val rssi = result.rssi
             runOnUiThread {
                 status.text = "Found ${found.size} device(s). Tap your T60."
                 renderDevices()
             }
+            report.append("Seen: ${advertisedName ?: "unnamed"} ($address), RSSI=$rssi dBm\n")
         }
         override fun onScanFailed(errorCode: Int) {
-            runOnUiThread { status.text = "Scan failed: $errorCode. Check Bluetooth permissions and disconnect GloryFit." }
+            runOnUiThread { status.text = "Scan failed: $errorCode. Check Nearby devices permission and disconnect GloryFit." }
+            report.append("Scan failed: $errorCode\n")
         }
     }
 
@@ -44,10 +52,11 @@ class MainActivity : Activity() {
     private fun buildUi() {
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 28, 24, 20); setBackgroundColor(0xFF101820.toInt()) }
         val title = TextView(this).apply { text = "T60 EXPLORER"; textSize = 26f; setTextColor(0xFFFFFFFF.toInt()) }
-        status = TextView(this).apply { text = "Ready. Temporarily disconnect the watch in GloryFit, then scan."; textSize = 15f; setTextColor(0xFFB8D7E8.toInt()); setPadding(0, 12, 0, 16) }
+        status = TextView(this).apply { text = "Ready. Disconnect the watch in GloryFit temporarily, then scan."; textSize = 15f; setTextColor(0xFFB8D7E8.toInt()); setPadding(0, 12, 0, 16) }
         root.addView(title); root.addView(status)
         addButton("SCAN FOR WATCHES") { startScan() }
         addButton("STOP SCAN") { stopScan() }
+        addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
         addButton("EXPORT DIAGNOSTIC REPORT") { exportReport() }
         val scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -102,30 +111,43 @@ class MainActivity : Activity() {
     private fun connect(device: BluetoothDevice, name: String, address: String) {
         stopScan()
         status.text = "Connecting to $name…"
-        report.append("Device: $name ($address)\n")
+        report.append("\nDevice selected: $name ($address)\n")
         try {
             gatt?.close()
-            gatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(g: BluetoothGatt, statusCode: Int, newState: Int) {
-                    runOnUiThread {
-                        if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            status.text = "Connected. Discovering GATT services…"
-                            report.append("Connected; discovering services\n")
-                            g.discoverServices()
-                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                            status.text = "Disconnected (status $statusCode)."
-                            report.append("Disconnected; status=$statusCode\n")
-                        }
-                    }
-                }
-                override fun onServicesDiscovered(g: BluetoothGatt, statusCode: Int) {
-                    runOnUiThread {
-                        if (statusCode != BluetoothGatt.GATT_SUCCESS) { status.text = "Service discovery failed: $statusCode"; return@runOnUiThread }
-                        showServices(g)
-                    }
-                }
-            }, BluetoothDevice.TRANSPORT_LE)
+            gatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: Exception) { status.text = "Connection error: ${e.message}" }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, statusCode: Int, newState: Int) {
+            runOnUiThread {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    status.text = "Connected. Discovering GATT services…"
+                    report.append("Connected; discovering services\n")
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    status.text = "Disconnected (status $statusCode)."
+                    report.append("Disconnected; status=$statusCode\n")
+                    readQueue.clear()
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, statusCode: Int) {
+            runOnUiThread {
+                if (statusCode != BluetoothGatt.GATT_SUCCESS) { status.text = "Service discovery failed: $statusCode"; return@runOnUiThread }
+                showServices(g)
+            }
+        }
+
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
+            handleRead(g, characteristic, value, statusCode)
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+            handleRead(g, characteristic, characteristic.value ?: byteArrayOf(), statusCode)
+        }
     }
 
     private fun showServices(g: BluetoothGatt) {
@@ -150,7 +172,48 @@ class MainActivity : Activity() {
             }
         }
         report.append(sb)
-        status.text = "Connected. Found ${g.services.size} services. Read-only: no commands sent."
+        status.text = "Connected. Found ${g.services.size} services. Tap READ SAFE DEVICE INFO to inspect readable values."
+    }
+
+    private fun readDeviceInfo() {
+        val g = gatt
+        if (g == null || g.services.isEmpty()) { status.text = "Connect to the T60 first."; return }
+        readQueue.clear()
+        g.services.forEach { service ->
+            service.characteristics.forEach { ch ->
+                if (ch.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) readQueue.add(ch)
+            }
+        }
+        readsRemaining = readQueue.size
+        report.append("\nREAD-ONLY CHARACTERISTIC INSPECTION (${readsRemaining} readable characteristics)\n")
+        status.text = "Reading $readsRemaining readable characteristics…"
+        readNext(g)
+    }
+
+    private fun readNext(g: BluetoothGatt) {
+        if (readQueue.isEmpty()) {
+            runOnUiThread { status.text = "Read-only inspection complete. Export the report." }
+            report.append("Read-only inspection complete. No writes or firmware commands were sent.\n")
+            return
+        }
+        val ch = readQueue.removeFirst()
+        val started = try { g.readCharacteristic(ch) } catch (_: Exception) { false }
+        if (!started) {
+            report.append("READ NOT STARTED: ${ch.uuid}\n")
+            readsRemaining--
+            handler.postDelayed({ readNext(g) }, 120)
+        }
+    }
+
+    private fun handleRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
+        val hex = value.joinToString(" ") { "%02X".format(it) }
+        val ascii = value.map { b -> val n = b.toInt() and 0xFF; if (n in 32..126) n.toChar() else '.' }.joinToString("")
+        report.append("VALUE ${ch.uuid} status=$statusCode length=${value.size}\n")
+        if (statusCode == BluetoothGatt.GATT_SUCCESS) report.append("  HEX: ${hex.ifEmpty { "(empty)" }}\n  ASCII: $ascii\n")
+        else report.append("  READ ERROR\n")
+        readsRemaining--
+        runOnUiThread { status.text = "Reading characteristics… ${readsRemaining.coerceAtLeast(0)} left." }
+        handler.postDelayed({ readNext(g) }, 120)
     }
 
     private fun hasPermissions(): Boolean {
@@ -172,6 +235,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         stopScan()
+        readQueue.clear()
         try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
         super.onDestroy()
     }
