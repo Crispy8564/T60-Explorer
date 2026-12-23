@@ -15,12 +15,13 @@ import java.util.UUID
 class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var status: TextView
+    private lateinit var heartRate: TextView
     private lateinit var list: LinearLayout
     private val adapter by lazy { (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter }
     private var scanner: BluetoothLeScanner? = null
     private var gatt: BluetoothGatt? = null
     private val found = linkedMapOf<String, BluetoothDevice>()
-    private val report = StringBuilder("T60 Explorer v0.3 diagnostic report\n")
+    private val report = StringBuilder("T60 Explorer v0.4 diagnostic report\n")
     private val handler = Handler(Looper.getMainLooper())
     private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
@@ -59,6 +60,8 @@ class MainActivity : Activity() {
         val title = TextView(this).apply { text = "T60 EXPLORER"; textSize = 26f; setTextColor(0xFFFFFFFF.toInt()) }
         status = TextView(this).apply { text = "Ready. Disconnect the watch in GloryFit temporarily, then scan."; textSize = 15f; setTextColor(0xFFB8D7E8.toInt()); setPadding(0, 12, 0, 16) }
         root.addView(title); root.addView(status)
+        heartRate = TextView(this).apply { text = "Heart rate: waiting for T60 data…"; textSize = 24f; setTextColor(0xFFFFFFFF.toInt()); setPadding(0, 8, 0, 16) }
+        root.addView(heartRate)
         addButton("SCAN FOR WATCHES") { startScan() }
         addButton("STOP SCAN") { stopScan() }
         addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
@@ -280,6 +283,21 @@ class MainActivity : Activity() {
         notificationCounts[key] = count
         val elapsed = (System.currentTimeMillis() - listenerStartedAt).coerceAtLeast(0)
         report.append("NOTIFICATION +${elapsed}ms channel=${key} count=${count} length=${value.size}\n  HEX: ${hex.ifEmpty { "(empty)" }}\n  ASCII: $ascii\n")
+
+        // Experimental T60 decoder: observed 33F2 packets have the form E5 11 00 XX.
+        // The user confirmed the final byte tracked the watch's displayed 64–67 BPM reading.
+        // Keep this explicitly labelled as a candidate until more readings are cross-checked.
+        if (key.lowercase() == "000033f2-0000-1000-8000-00805f9b34fb" &&
+            value.size == 4 && (value[0].toInt() and 0xFF) == 0xE5 &&
+            (value[1].toInt() and 0xFF) == 0x11 && (value[2].toInt() and 0xFF) == 0x00) {
+            val candidateBpm = value[3].toInt() and 0xFF
+            if (candidateBpm in 30..220) {
+                report.append("T60_CANDIDATE_HEART_RATE bpm=$candidateBpm source=33F2 final_byte experimental=true\\n")
+                runOnUiThread {
+                    heartRate.text = "Possible heart rate: $candidateBpm BPM"
+                }
+            }
+        }
 
         // Decode standard Heart Rate Measurement packets if the watch exposes 0x2A37.
         if (key.lowercase() == "00002a37-0000-1000-8000-00805f9b34fb" && value.size >= 2) {
