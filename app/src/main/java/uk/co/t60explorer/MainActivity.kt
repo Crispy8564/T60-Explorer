@@ -221,8 +221,8 @@ class MainActivity : Activity() {
             }
         }
         notificationsRemaining = notificationQueue.size
-        report.append("\\nFULL PASSIVE SENSOR LISTENING: found $notificationsRemaining notify/indicate characteristics across all services.\\n")
-        report.append("Listener start epoch ms: $listenerStartedAt\\n")
+        report.append("\nFULL PASSIVE SENSOR LISTENING: found $notificationsRemaining notify/indicate characteristics across all services.\n")
+        report.append("Listener start epoch ms: $listenerStartedAt\n")
         if (notificationsRemaining == 0) {
             status.text = "No notification characteristics found."
             return
@@ -279,7 +279,7 @@ class MainActivity : Activity() {
         val count = (notificationCounts[key] ?: 0) + 1
         notificationCounts[key] = count
         val elapsed = (System.currentTimeMillis() - listenerStartedAt).coerceAtLeast(0)
-        report.append("NOTIFICATION +${elapsed}ms channel=${key} count=${count} length=${value.size}\\n  HEX: ${hex.ifEmpty { "(empty)" }}\\n  ASCII: $ascii\\n")
+        report.append("NOTIFICATION +${elapsed}ms channel=${key} count=${count} length=${value.size}\n  HEX: ${hex.ifEmpty { "(empty)" }}\n  ASCII: $ascii\n")
 
         // Decode standard Heart Rate Measurement packets if the watch exposes 0x2A37.
         if (key.lowercase() == "00002a37-0000-1000-8000-00805f9b34fb" && value.size >= 2) {
@@ -287,7 +287,7 @@ class MainActivity : Activity() {
             val bpm = if (is16Bit && value.size >= 3) {
                 (value[1].toInt() and 0xFF) or ((value[2].toInt() and 0xFF) shl 8)
             } else value[1].toInt() and 0xFF
-            report.append("STANDARD_HEART_RATE bpm=${bpm}\\n")
+            report.append("STANDARD_HEART_RATE bpm=${bpm}\n")
         }
         runOnUiThread {
             val active = notificationCounts.count { it.value > 0 }
