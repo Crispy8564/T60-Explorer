@@ -10,6 +10,7 @@ import android.os.*
 import android.view.ViewGroup
 import android.widget.*
 import java.util.ArrayDeque
+import java.util.UUID
 
 class MainActivity : Activity() {
     private lateinit var root: LinearLayout
