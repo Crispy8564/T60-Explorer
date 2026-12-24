@@ -66,6 +66,8 @@ class MainActivity : Activity() {
         addButton("STOP SCAN") { stopScan() }
         addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
         addButton("LISTEN TO ALL WATCH SENSORS") { listenForWatchData() }
+        addButton("ENABLE PHONE NOTIFICATION ACCESS") { openNotificationAccessSettings() }
+        addButton("IMPORT CAPTURED PHONE NOTIFICATIONS") { importPhoneNotifications() }
         addButton("EXPORT DIAGNOSTIC REPORT") { exportReport() }
         val scroll = ScrollView(this)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -359,6 +361,23 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
         else checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun openNotificationAccessSettings() {
+        status.text = "Enable T60 Explorer under Notification access, then return here."
+        startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+    }
+
+    private fun importPhoneNotifications() {
+        val prefs = getSharedPreferences("phone_notification_capture", MODE_PRIVATE)
+        val entries = prefs.getString("recent_notifications", "") ?: ""
+        if (entries.isBlank()) {
+            status.text = "No phone notifications captured yet. Enable access, then receive a test notification."
+            return
+        }
+        report.append("\\nPHONE NOTIFICATIONS CAPTURED BY ANDROID (not yet sent to watch)\\n")
+        entries.split("\\n").filter { it.isNotBlank() }.forEach { report.append(it).append("\\n") }
+        status.text = "Imported ${entries.split("\\n").count { it.isNotBlank() }} phone notification(s) into the report. No data was sent to the watch."
     }
 
     private fun exportReport() {
