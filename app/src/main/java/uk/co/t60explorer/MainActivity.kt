@@ -294,7 +294,7 @@ class MainActivity : Activity() {
             (value[1].toInt() and 0xFF) == 0x11 && (value[2].toInt() and 0xFF) == 0x00) {
             val candidateBpm = value[3].toInt() and 0xFF
             if (candidateBpm in 30..220) {
-                report.append("T60_CANDIDATE_HEART_RATE bpm=$candidateBpm source=33F2 final_byte experimental=true\\n")
+                report.append("T60_CANDIDATE_HEART_RATE bpm=$candidateBpm source=33F2 final_byte experimental=true\n")
                 runOnUiThread {
                     heartRate.text = "Possible heart rate: $candidateBpm BPM"
                 }
@@ -375,9 +375,9 @@ class MainActivity : Activity() {
             status.text = "No phone notifications captured yet. Enable access, then receive a test notification."
             return
         }
-        report.append("\\nPHONE NOTIFICATIONS CAPTURED BY ANDROID (not yet sent to watch)\\n")
-        entries.split("\\n").filter { it.isNotBlank() }.forEach { report.append(it).append("\\n") }
-        status.text = "Imported ${entries.split("\\n").count { it.isNotBlank() }} phone notification(s) into the report. No data was sent to the watch."
+        report.append("\nPHONE NOTIFICATIONS CAPTURED BY ANDROID (not yet sent to watch)\n")
+        entries.split("\n").filter { it.isNotBlank() }.forEach { report.append(it).append("\n") }
+        status.text = "Imported ${entries.split("\n").count { it.isNotBlank() }} phone notification(s) into the report. No data was sent to the watch."
     }
 
     private fun exportReport() {
