@@ -16,10 +16,10 @@ class PhoneNotificationListener : NotificationListenerService() {
 
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.UK).format(Date())
         val safe = listOf(stamp, sbn.packageName, title, text)
-            .joinToString(" | ") { it.replace("\\n", " ").replace("\\r", " ") }
+            .joinToString(" | ") { it.replace("\n", " ").replace("\r", " ") }
         val prefs = getSharedPreferences("phone_notification_capture", MODE_PRIVATE)
         val old = prefs.getString("recent_notifications", "").orEmpty()
-        val updated = (old.split("\\n").filter { it.isNotBlank() } + safe).takeLast(30).joinToString("\\n")
+        val updated = (old.split("\n").filter { it.isNotBlank() } + safe).takeLast(30).joinToString("\n")
         prefs.edit().putString("recent_notifications", updated).apply()
     }
 }
