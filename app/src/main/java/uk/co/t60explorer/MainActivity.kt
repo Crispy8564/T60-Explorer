@@ -29,19 +29,42 @@ class MainActivity : Activity() {
     private var notificationsRemaining = 0
     private val notificationCounts = linkedMapOf<String, Int>()
     private var listenerStartedAt = 0L
+    private var autoRun = false
+    private var autoConnectTriggered = false
+    private val targetWatchAddress = "60:1D:B7:00:05:B5"
+    private val scanTimeout = Runnable {
+        stopScan()
+        if (autoRun && !autoConnectTriggered) {
+            status.text = "Scan finished. T60 not spotted automatically — tap it below if it appears."
+            report.append("Auto scan finished without matching the known T60 address. Manual selection remains available.\n")
+        }
+    }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
             val d = result.device
             val address = try { d.address } catch (_: SecurityException) { "unknown" }
+            val isNew = !found.containsKey(address)
             found[address] = d
             val advertisedName = result.scanRecord?.deviceName
             val rssi = result.rssi
-            runOnUiThread {
-                status.text = "Found ${found.size} device(s). Tap your T60."
-                renderDevices()
+            if (isNew) {
+                report.append("Seen: ${advertisedName ?: "unnamed"} ($address), RSSI=$rssi dBm\n")
+                runOnUiThread {
+                    if (!autoConnectTriggered) {
+                        status.text = "Found ${found.size} device(s). Searching for your T60…"
+                        renderDevices()
+                    }
+                }
             }
-            report.append("Seen: ${advertisedName ?: "unnamed"} ($address), RSSI=$rssi dBm\n")
+            if (autoRun && !autoConnectTriggered && address.equals(targetWatchAddress, ignoreCase = true)) {
+                autoConnectTriggered = true
+                runOnUiThread {
+                    stopScan()
+                    status.text = "T60 found. Connecting automatically…"
+                    connect(d, advertisedName ?: "T60", address)
+                }
+            }
         }
         override fun onScanFailed(errorCode: Int) {
             runOnUiThread { status.text = "Scan failed: $errorCode. Check Nearby devices permission and disconnect GloryFit." }
@@ -62,8 +85,9 @@ class MainActivity : Activity() {
         root.addView(title); root.addView(status)
         heartRate = TextView(this).apply { text = "Heart rate: waiting for T60 data…"; textSize = 24f; setTextColor(0xFFFFFFFF.toInt()); setPadding(0, 8, 0, 16) }
         root.addView(heartRate)
-        addButton("SCAN FOR WATCHES") { startScan() }
-        addButton("STOP SCAN") { stopScan() }
+        addButton("FULL AUTO SCAN — DO EVERYTHING") { startFullScan() }
+        addButton("SCAN FOR WATCHES (MANUAL)") { autoRun = false; startScan() }
+        addButton("STOP SCAN") { autoRun = false; stopScan() }
         addButton("READ SAFE DEVICE INFO") { readDeviceInfo() }
         addButton("LISTEN TO ALL WATCH SENSORS") { listenForWatchData() }
         addButton("ENABLE PHONE NOTIFICATION ACCESS") { openNotificationAccessSettings() }
@@ -88,21 +112,41 @@ class MainActivity : Activity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 7)
     }
 
+    private fun startFullScan() {
+        if (gatt != null) {
+            try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+            gatt = null
+        }
+        autoRun = true
+        autoConnectTriggered = false
+        startScan()
+    }
+
     private fun startScan() {
-        if (!hasPermissions()) { requestNeededPermissions(); status.text = "Allow Nearby devices permission, then scan again."; return }
+        if (!hasPermissions()) { requestNeededPermissions(); status.text = "Allow Nearby devices permission, then tap FULL AUTO SCAN again."; return }
         if (!adapter.isEnabled) { status.text = "Turn Bluetooth on first."; return }
         stopScan()
-        found.clear(); list.removeAllViews()
-        report.append("\nScan started\n")
+        found.clear()
+        list.removeAllViews()
+        report.append("\nBLE scan started (balanced mode, deduplicated UI updates)\n")
         try {
             scanner = adapter.bluetoothLeScanner
-            scanner?.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback)
-            status.text = "Scanning for 15 seconds…"
-            handler.postDelayed({ stopScan(); status.text = "Scan finished. Found ${found.size} device(s)." }, 15000)
-        } catch (e: Exception) { status.text = "Could not start scan: ${e.message}" }
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                .setReportDelay(0)
+                .build()
+            scanner?.startScan(null, settings, scanCallback)
+            status.text = if (autoRun) "Looking for your T60… (up to 12 seconds)" else "Scanning nearby Bluetooth devices…"
+            handler.removeCallbacks(scanTimeout)
+            handler.postDelayed(scanTimeout, 12000)
+        } catch (e: Exception) {
+            autoRun = false
+            status.text = "Could not start scan: ${e.message}"
+        }
     }
 
     private fun stopScan() {
+        handler.removeCallbacks(scanTimeout)
         try { scanner?.stopScan(scanCallback) } catch (_: Exception) {}
     }
 
@@ -146,8 +190,16 @@ class MainActivity : Activity() {
 
         override fun onServicesDiscovered(g: BluetoothGatt, statusCode: Int) {
             runOnUiThread {
-                if (statusCode != BluetoothGatt.GATT_SUCCESS) { status.text = "Service discovery failed: $statusCode"; return@runOnUiThread }
+                if (statusCode != BluetoothGatt.GATT_SUCCESS) {
+                    status.text = "Service discovery failed: $statusCode"
+                    autoRun = false
+                    return@runOnUiThread
+                }
                 showServices(g)
+                if (autoRun) {
+                    status.text = "T60 connected. Running read-only inspection…"
+                    readDeviceInfo()
+                }
             }
         }
 
@@ -196,7 +248,9 @@ class MainActivity : Activity() {
                 if (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) props.add("WRITE_NO_RESPONSE")
                 if (p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) props.add("NOTIFY")
                 if (p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) props.add("INDICATE")
-                val line = "${ch.uuid}\n${props.joinToString(" · ").ifEmpty { "No common properties" }}"
+                val descriptorIds = ch.descriptors.joinToString { it.uuid.toString() }
+                val line = "${ch.uuid}\n${props.joinToString(" · ").ifEmpty { "No common properties" }}" +
+                    if (descriptorIds.isNotBlank()) "\nDescriptors: $descriptorIds" else "\nDescriptors: none exposed"
                 sb.append("  $line\n")
                 val item = TextView(this).apply { text = line; textSize = 14f; setTextColor(0xFFFFFFFF.toInt()); setPadding(8, 8, 8, 8) }
                 list.addView(item)
@@ -237,8 +291,15 @@ class MainActivity : Activity() {
     }
     private fun subscribeNext(g: BluetoothGatt) {
         if (notificationQueue.isEmpty()) {
-            status.text = "Listening to all watch sensors. Keep the heart-rate screen open, then export the report."
             report.append("Notification setup finished. Listening passively to all notify/indicate channels; no application commands or firmware commands were sent.\n")
+            if (autoRun) {
+                importPhoneNotifications()
+                autoRun = false
+                runOnUiThread { status.text = "FULL SCAN COMPLETE. Connected, inspected and listening for watch data. Export the report when ready." }
+                report.append("FULL AUTO SCAN sequence completed. Phone notification import is local only; nothing was sent to the watch.\n")
+            } else {
+                runOnUiThread { status.text = "Listening to all watch sensors. Keep the heart-rate screen open, then export the report." }
+            }
             return
         }
         val ch = notificationQueue.removeFirst()
@@ -332,8 +393,13 @@ class MainActivity : Activity() {
 
     private fun readNext(g: BluetoothGatt) {
         if (readQueue.isEmpty()) {
-            runOnUiThread { status.text = "Read-only inspection complete. Export the report." }
-            report.append("Read-only inspection complete. No writes or firmware commands were sent.\n")
+            report.append("Read-only characteristic inspection complete. No characteristic writes or firmware commands were sent.\n")
+            if (autoRun) {
+                runOnUiThread { status.text = "Read complete. Enabling all watch sensor listeners…" }
+                listenForWatchData()
+            } else {
+                runOnUiThread { status.text = "Read-only inspection complete. Export the report." }
+            }
             return
         }
         val ch = readQueue.removeFirst()
